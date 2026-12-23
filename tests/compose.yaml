@@ -1,0 +1,25 @@
+services:
+  database:
+    image: postgres:16-alpine
+    environment: &database
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+  server:
+    image: zabbix/zabbix-server-pgsql:alpine-${ZABBIX:-7.0}-latest
+    environment:
+      <<: *database
+      DB_SERVER_HOST: database
+      ZBX_CACHEUPDATEFREQUENCY: '10'
+    volumes: ["./work/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro"]
+    extra_hosts: ['host.docker.internal:host-gateway']
+    depends_on: [database]
+  web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-${ZABBIX:-7.0}-latest
+    environment:
+      <<: *database
+      DB_SERVER_HOST: database
+      ZBX_SERVER_HOST: server
+      PHP_TZ: Africa/Cairo
+    ports: ['127.0.0.1:8080:8080']
+    depends_on: [server]

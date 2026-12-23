@@ -1,0 +1,749 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+  - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+    name: Templates/Applications
+  templates:
+  - uuid: 906773789d07449eae6143f8de7e0ddc
+    template: cPanel account by HTTP
+    name: cPanel account by HTTP
+    description: |
+      Watches a cPanel hosting account through its own API: disk space, number of files, bandwidth, mailboxes and SSL certificates.
+      It needs an API token of the account. No root, no WHM and no agent on the hosting server.
+
+      https://github.com/arabyhost/zabbix-cpanel
+    vendor:
+      name: ArabyHost
+      version: 7.0-1
+    groups:
+    - name: Templates/Applications
+    items:
+    - uuid: a99ace45d95c46aea3a6d93f4544381a
+      name: Get usage
+      type: HTTP_AGENT
+      key: cpanel.usage.get
+      delay: 10m
+      history: '0'
+      value_type: TEXT
+      trends: '0'
+      description: Disk space, bandwidth, databases and the limits of CloudLinux, as cPanel shows them under Statistics.
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var answer = {}, out = {error: ''};
+          try {
+              answer = JSON.parse(value);
+          }
+          catch (error) {
+              // a refused token is answered with a page
+          }
+          if (answer.status !== 1) {
+              out.error = (answer.errors || ['cPanel did not accept the username or the API token, or this address is not a cPanel.']).join(' ');
+              return JSON.stringify(out);
+          }
+          answer.data.forEach(function (row) {
+              var used = Number(row.usage), limit = Number(row.maximum);
+              if (out[row.id] || isNaN(used)) {
+                  return;
+              }
+              out[row.id] = {used: used};
+              if (limit > 0) {
+                  out[row.id].limit = limit;
+                  out[row.id].percent = Math.round(used / limit * 1000) / 10;
+              }
+          });
+          return JSON.stringify(out);
+      timeout: 30s
+      url: https://{$CPANEL.HOST}:{$CPANEL.PORT}/execute/ResourceUsage/get_usages
+      headers:
+      - name: Authorization
+        value: cpanel {$CPANEL.USER}:{$CPANEL.TOKEN}
+      follow_redirects: 'NO'
+      verify_peer: 'YES'
+      verify_host: 'YES'
+      tags:
+      - tag: component
+        value: raw
+      status_codes: ''
+    - uuid: 7559004623e34d82afcd63c22603ca77
+      name: Get number of files
+      type: HTTP_AGENT
+      key: cpanel.files.get
+      delay: 1h
+      history: '0'
+      value_type: TEXT
+      trends: '0'
+      description: Files and folders of the account.
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var answer = JSON.parse(value);
+          if (answer.status !== 1) {
+              throw (answer.errors || ['cPanel gave no reason']).join(' ');
+          }
+          var used = Number(answer.data.inodes_used), limit = Number(answer.data.inode_limit), out = {used: used};
+          if (limit > 0) {
+              out.limit = limit;
+              out.percent = Math.round(used / limit * 1000) / 10;
+          }
+          return JSON.stringify(out);
+      timeout: 30s
+      url: https://{$CPANEL.HOST}:{$CPANEL.PORT}/execute/Quota/get_quota_info
+      headers:
+      - name: Authorization
+        value: cpanel {$CPANEL.USER}:{$CPANEL.TOKEN}
+      follow_redirects: 'NO'
+      verify_peer: 'YES'
+      verify_host: 'YES'
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 7c0a31d1ac4c41f6aa0ff911d601cf64
+      name: Get mailboxes
+      type: HTTP_AGENT
+      key: cpanel.mailboxes.get
+      delay: 1h
+      history: '0'
+      value_type: TEXT
+      trends: '0'
+      description: Every mailbox with its size.
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var answer = JSON.parse(value);
+          if (answer.status !== 1) {
+              throw (answer.errors || ['cPanel gave no reason']).join(' ');
+          }
+          return JSON.stringify(answer.data.map(function (box) {
+              var out = {mailbox: box.email, used: Number(box._diskused) || 0}, limit = Number(box._diskquota);
+              if (limit > 0) {
+                  out.percent = Math.round(out.used / limit * 1000) / 10;
+              }
+              return out;
+          }));
+      timeout: 30s
+      url: https://{$CPANEL.HOST}:{$CPANEL.PORT}/execute/Email/list_pops_with_disk
+      headers:
+      - name: Authorization
+        value: cpanel {$CPANEL.USER}:{$CPANEL.TOKEN}
+      follow_redirects: 'NO'
+      verify_peer: 'YES'
+      verify_host: 'YES'
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 038128115864455fa0ac9452e7b4ff37
+      name: Get certificates
+      type: HTTP_AGENT
+      key: cpanel.certificates.get
+      delay: 3h
+      history: '0'
+      value_type: TEXT
+      trends: '0'
+      description: The installed SSL certificate of every domain.
+      preprocessing:
+      - type: JAVASCRIPT
+        parameters:
+        - |
+          var answer = JSON.parse(value);
+          if (answer.status !== 1) {
+              throw (answer.errors || ['cPanel gave no reason']).join(' ');
+          }
+          var seen = {};
+          return JSON.stringify(answer.data.filter(function (host) {
+              var first = host.certificate && host.certificate.not_after && !seen[host.servername];
+              seen[host.servername] = true;
+              return first;
+          }).map(function (host) {
+              return {domain: host.servername, end: Number(host.certificate.not_after), self_signed: Number(host.certificate.is_self_signed) || 0};
+          }));
+      timeout: 30s
+      url: https://{$CPANEL.HOST}:{$CPANEL.PORT}/execute/SSL/installed_hosts
+      headers:
+      - name: Authorization
+        value: cpanel {$CPANEL.USER}:{$CPANEL.TOKEN}
+      follow_redirects: 'NO'
+      verify_peer: 'YES'
+      verify_host: 'YES'
+      tags:
+      - tag: component
+        value: raw
+    - uuid: 8f7a9c48c1fb4cddace1ca4c48874550
+      name: API error
+      type: DEPENDENT
+      key: cpanel.error
+      delay: '0'
+      value_type: CHAR
+      trends: '0'
+      description: Why cPanel did not answer. Empty when all is well.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.error
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1h
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: application
+      triggers:
+      - uuid: 17752d53382340b2ae7715fc0eb23cb7
+        expression: length(last(/cPanel account by HTTP/cpanel.error))>0
+        name: 'cPanel: The API does not answer as it should'
+        opdata: '{ITEM.LASTVALUE1}'
+        priority: AVERAGE
+        description: Most often the API token has expired or was removed. Create a new one in cPanel under Security, Manage API Tokens, and put it in the macro {$CPANEL.TOKEN}.
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 76105f1aa81144c4a2c341715176ed1c
+      name: 'Disk space: used'
+      type: DEPENDENT
+      key: cpanel.disk.used
+      delay: '0'
+      units: B
+      description: All files of the account, with mail and databases.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.disk_usage.used
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: storage
+      triggers:
+      - uuid: 7a353f3a0f69453fa3bdf4c1b5ef9aa1
+        expression: nodata(/cPanel account by HTTP/cpanel.disk.used,{$CPANEL.NODATA})=1
+        name: 'cPanel: No data for {$CPANEL.NODATA}'
+        priority: WARNING
+        description: The server did not answer on port {$CPANEL.PORT}. The reason is shown beside the item "Get usage".
+        dependencies:
+        - name: 'cPanel: The API does not answer as it should'
+          expression: length(last(/cPanel account by HTTP/cpanel.error))>0
+        tags:
+        - tag: scope
+          value: availability
+    - uuid: 237e61992f4343f8a6bcca04b96cc105
+      name: 'Disk space: limit'
+      type: DEPENDENT
+      key: cpanel.disk.limit
+      delay: '0'
+      units: B
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.disk_usage.limit
+        error_handler: DISCARD_VALUE
+      - type: DISCARD_UNCHANGED_HEARTBEAT
+        parameters:
+        - 1d
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: storage
+    - uuid: 3644129a905e4aada4e52122fbf3bd1d
+      name: 'Disk space: used, in %'
+      type: DEPENDENT
+      key: cpanel.disk.percent
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Absent when the plan has no limit.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.disk_usage.percent
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: storage
+      triggers:
+      - uuid: 48c9af1041dc4047ae47cd62a29bd197
+        expression: last(/cPanel account by HTTP/cpanel.disk.percent)>{$CPANEL.DISK.CRIT}
+        name: 'cPanel: Disk space almost at the limit'
+        event_name: 'cPanel: Disk space used: {ITEM.LASTVALUE1}'
+        opdata: 'Used: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: At 100% the site cannot save anything and incoming mail bounces.
+        tags:
+        - tag: scope
+          value: capacity
+      - uuid: b041b388b55f4056a03ee608b1fd6d75
+        expression: last(/cPanel account by HTTP/cpanel.disk.percent)>{$CPANEL.DISK.WARN}
+        name: 'cPanel: Disk space high'
+        event_name: 'cPanel: Disk space used: {ITEM.LASTVALUE1}'
+        opdata: 'Used: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Look for old backups inside the account, growing logs and the trash of mailboxes.
+        dependencies:
+        - name: 'cPanel: Disk space almost at the limit'
+          expression: last(/cPanel account by HTTP/cpanel.disk.percent)>{$CPANEL.DISK.CRIT}
+        tags:
+        - tag: scope
+          value: capacity
+      - uuid: bcfaff62c1c44663a78b189183ab2974
+        expression: timeleft(/cPanel account by HTTP/cpanel.disk.percent,3d,100)<7d and last(/cPanel account by HTTP/cpanel.disk.percent)>50
+        name: 'cPanel: Disk space will run out within a week'
+        opdata: 'Used: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: At the pace of the last three days. Something grows faster than usual.
+        dependencies:
+        - name: 'cPanel: Disk space high'
+          expression: last(/cPanel account by HTTP/cpanel.disk.percent)>{$CPANEL.DISK.WARN}
+        - name: 'cPanel: Disk space almost at the limit'
+          expression: last(/cPanel account by HTTP/cpanel.disk.percent)>{$CPANEL.DISK.CRIT}
+        tags:
+        - tag: scope
+          value: capacity
+    - uuid: c15ab55cfc1d42b6adc773b088d38190
+      name: 'Databases: disk space'
+      type: DEPENDENT
+      key: cpanel.databases.disk
+      delay: '0'
+      units: B
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.cachedmysqldiskusage.used
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: storage
+    - uuid: 2a5a11bfe6cc4ce0a300807b57ff8826
+      name: 'Files: count'
+      type: DEPENDENT
+      key: cpanel.files.used
+      delay: '0'
+      description: Files and folders, which hosting companies call inodes.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.used
+      master_item:
+        key: cpanel.files.get
+      tags:
+      - tag: component
+        value: storage
+    - uuid: b70fc071bddc4157a68b07dd0b9d5860
+      name: 'Files: used, in %'
+      type: DEPENDENT
+      key: cpanel.files.percent
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Absent when the plan has no limit.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.percent
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.files.get
+      tags:
+      - tag: component
+        value: storage
+      triggers:
+      - uuid: 3af2f251023b43a2a2c79a9b02a1660f
+        expression: last(/cPanel account by HTTP/cpanel.files.percent)>{$CPANEL.FILES.CRIT}
+        name: 'cPanel: Files almost at the limit'
+        event_name: 'cPanel: Files used: {ITEM.LASTVALUE1}'
+        opdata: 'Used: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: The account stops at this limit even with free disk space left. Cache folders and old mail are the usual reason.
+        tags:
+        - tag: scope
+          value: capacity
+      - uuid: 90ecd085c7d24d52ae1798db8913f163
+        expression: last(/cPanel account by HTTP/cpanel.files.percent)>{$CPANEL.FILES.WARN}
+        name: 'cPanel: Files high'
+        event_name: 'cPanel: Files used: {ITEM.LASTVALUE1}'
+        opdata: 'Used: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Cache folders and old mail are the usual reason.
+        dependencies:
+        - name: 'cPanel: Files almost at the limit'
+          expression: last(/cPanel account by HTTP/cpanel.files.percent)>{$CPANEL.FILES.CRIT}
+        tags:
+        - tag: scope
+          value: capacity
+    - uuid: d9664025698242a3a1a32f7629d1cc73
+      name: 'Bandwidth: used this month'
+      type: DEPENDENT
+      key: cpanel.bandwidth.used
+      delay: '0'
+      units: B
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.bandwidth.used
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: network
+    - uuid: d59f53355e634c02a4cfbf73a9bd9b59
+      name: 'Bandwidth: used, in %'
+      type: DEPENDENT
+      key: cpanel.bandwidth.percent
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Absent when the plan has no limit.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.bandwidth.percent
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: network
+      triggers:
+      - uuid: 3e0715692b27461da04473fae00cd8ab
+        expression: last(/cPanel account by HTTP/cpanel.bandwidth.percent)>{$CPANEL.BANDWIDTH.CRIT}
+        name: 'cPanel: Bandwidth almost at the limit'
+        event_name: 'cPanel: Bandwidth of this month used: {ITEM.LASTVALUE1}'
+        opdata: 'Used: {ITEM.LASTVALUE1}'
+        priority: HIGH
+        description: Some companies show a limit page instead of the site when it runs out.
+        tags:
+        - tag: scope
+          value: capacity
+      - uuid: a0f730aa73ef4dafab4360a8169aedd6
+        expression: last(/cPanel account by HTTP/cpanel.bandwidth.percent)>{$CPANEL.BANDWIDTH.WARN}
+        name: 'cPanel: Bandwidth high'
+        event_name: 'cPanel: Bandwidth of this month used: {ITEM.LASTVALUE1}'
+        opdata: 'Used: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: Large pictures, videos and crawlers use the most.
+        dependencies:
+        - name: 'cPanel: Bandwidth almost at the limit'
+          expression: last(/cPanel account by HTTP/cpanel.bandwidth.percent)>{$CPANEL.BANDWIDTH.CRIT}
+        tags:
+        - tag: scope
+          value: capacity
+    - uuid: 4bb544aaad7440c1ac9758283aa70ee2
+      name: 'Mailboxes: count'
+      type: DEPENDENT
+      key: cpanel.mailboxes.count
+      delay: '0'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.email_accounts.used
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: mail
+    - uuid: f75a4f17603d48beae726af03c2c071c
+      name: 'Databases: count'
+      type: DEPENDENT
+      key: cpanel.databases.count
+      delay: '0'
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.mysql_databases.used
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: application
+    - uuid: 799bdb3dd9ea447aa22f53afd99851c6
+      name: 'CPU: used, in %'
+      type: DEPENDENT
+      key: cpanel.cpu.percent
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Share of the processor time the plan allows. Only on servers with CloudLinux.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.lvecpu.percent
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: resources
+    - uuid: 7a0ab3d2fe4d413da37d3e047b90fb0e
+      name: 'Memory: used, in %'
+      type: DEPENDENT
+      key: cpanel.memory.percent
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Only on servers with CloudLinux.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.lvememphy.percent
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: resources
+    - uuid: 36ddeb4cfbc34d0ba8a540c19a4e2add
+      name: 'Processes: used, in %'
+      type: DEPENDENT
+      key: cpanel.processes.percent
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Only on servers with CloudLinux.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.lvenproc.percent
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: resources
+    - uuid: fd32e0bb758140d0a4365ecd0539b100
+      name: 'Entry processes: used, in %'
+      type: DEPENDENT
+      key: cpanel.entry_processes.percent
+      delay: '0'
+      value_type: FLOAT
+      units: '%'
+      description: Requests being answered at the same moment. At 100% visitors see error 508. Only on servers with CloudLinux.
+      preprocessing:
+      - type: JSONPATH
+        parameters:
+        - $.lveep.percent
+        error_handler: DISCARD_VALUE
+      master_item:
+        key: cpanel.usage.get
+      tags:
+      - tag: component
+        value: resources
+    discovery_rules:
+    - uuid: a8879bc1d7c54872a8450053fcec17ac
+      name: Mailbox discovery
+      type: DEPENDENT
+      key: cpanel.mailboxes.discovery
+      delay: '0'
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#MAILBOX}'
+          value: '{$CPANEL.MAILBOX.MATCHES}'
+          formulaid: A
+        - macro: '{#MAILBOX}'
+          value: '{$CPANEL.MAILBOX.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+          formulaid: B
+      lifetime: 1d
+      item_prototypes:
+      - uuid: 7122e2c0968b4dcdaddf0ccf355392a7
+        name: 'Mailbox {#MAILBOX}: used'
+        type: DEPENDENT
+        key: cpanel.mailbox.used[{#MAILBOX}]
+        delay: '0'
+        units: B
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $[?(@.mailbox=='{#MAILBOX}')].used.first()
+        master_item:
+          key: cpanel.mailboxes.get
+        tags:
+        - tag: component
+          value: mail
+      - uuid: ddb55c799ada4073a196257a468cdc53
+        name: 'Mailbox {#MAILBOX}: used, in %'
+        type: DEPENDENT
+        key: cpanel.mailbox.percent[{#MAILBOX}]
+        delay: '0'
+        value_type: FLOAT
+        units: '%'
+        description: Absent when the mailbox has no quota.
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $[?(@.mailbox=='{#MAILBOX}')].percent.first()
+          error_handler: DISCARD_VALUE
+        master_item:
+          key: cpanel.mailboxes.get
+        tags:
+        - tag: component
+          value: mail
+      trigger_prototypes:
+      - uuid: db4779c877a9418aaecd86598fac81de
+        expression: last(/cPanel account by HTTP/cpanel.mailbox.percent[{#MAILBOX}])>{$CPANEL.MAILBOX.CRIT}
+        name: 'cPanel: Mailbox {#MAILBOX} almost full'
+        opdata: 'Used: {ITEM.LASTVALUE1}'
+        priority: WARNING
+        description: A full mailbox refuses new messages, and its owner sees nothing wrong.
+        tags:
+        - tag: scope
+          value: capacity
+      master_item:
+        key: cpanel.mailboxes.get
+      lld_macro_paths:
+      - lld_macro: '{#MAILBOX}'
+        path: $.mailbox
+    - uuid: 03ff8fb5ed604bdea5e4f11f0deaf404
+      name: Certificate discovery
+      type: DEPENDENT
+      key: cpanel.certificates.discovery
+      delay: '0'
+      filter:
+        evaltype: AND
+        conditions:
+        - macro: '{#DOMAIN}'
+          value: '{$CPANEL.DOMAIN.MATCHES}'
+          formulaid: A
+        - macro: '{#DOMAIN}'
+          value: '{$CPANEL.DOMAIN.NOT_MATCHES}'
+          operator: NOT_MATCHES_REGEX
+          formulaid: B
+      lifetime: 1d
+      item_prototypes:
+      - uuid: bd3db2de51cc424ba361d18600a79798
+        name: 'Certificate of {#DOMAIN}: ends'
+        type: DEPENDENT
+        key: cpanel.certificate.end[{#DOMAIN}]
+        delay: '0'
+        units: unixtime
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $[?(@.domain=='{#DOMAIN}')].end.first()
+        master_item:
+          key: cpanel.certificates.get
+        tags:
+        - tag: component
+          value: ssl
+      - uuid: be2bd9a5025a4883aeb494b7b6344ee9
+        name: 'Certificate of {#DOMAIN}: self-signed'
+        type: DEPENDENT
+        key: cpanel.certificate.self_signed[{#DOMAIN}]
+        delay: '0'
+        valuemap:
+          name: Yes or no
+        preprocessing:
+        - type: JSONPATH
+          parameters:
+          - $[?(@.domain=='{#DOMAIN}')].self_signed.first()
+        master_item:
+          key: cpanel.certificates.get
+        tags:
+        - tag: component
+          value: ssl
+      trigger_prototypes:
+      - uuid: e3dea426c9c8451da0959f98c3906aa3
+        expression: last(/cPanel account by HTTP/cpanel.certificate.self_signed[{#DOMAIN}])=1
+        name: 'cPanel: {#DOMAIN} has a certificate browsers warn about'
+        priority: WARNING
+        description: cPanel installed a certificate of its own because it could not get a real one. The reason is under SSL/TLS Status.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: e38a1492c0674314a1f2acd1e5814318
+        expression: last(/cPanel account by HTTP/cpanel.certificate.self_signed[{#DOMAIN}])=0 and (last(/cPanel account by HTTP/cpanel.certificate.end[{#DOMAIN}])-now())/86400<{$CPANEL.SSL.CRIT}
+        name: 'cPanel: Certificate of {#DOMAIN} is about to end'
+        event_name: 'cPanel: Certificate of {#DOMAIN} ends in less than {$CPANEL.SSL.CRIT} days'
+        opdata: 'Ends: {ITEM.LASTVALUE2}'
+        priority: HIGH
+        description: After that date browsers stop visitors with a warning.
+        tags:
+        - tag: scope
+          value: availability
+      - uuid: a0a0631f60ec46aca1590adec5a716c3
+        expression: last(/cPanel account by HTTP/cpanel.certificate.self_signed[{#DOMAIN}])=0 and (last(/cPanel account by HTTP/cpanel.certificate.end[{#DOMAIN}])-now())/86400<{$CPANEL.SSL.WARN}
+        name: 'cPanel: Certificate of {#DOMAIN} was not renewed'
+        event_name: 'cPanel: Certificate of {#DOMAIN} ends in less than {$CPANEL.SSL.WARN} days'
+        opdata: 'Ends: {ITEM.LASTVALUE2}'
+        priority: WARNING
+        description: cPanel renews its certificates earlier than that, so a renewal has failed. The reason is under SSL/TLS Status.
+        dependencies:
+        - name: 'cPanel: Certificate of {#DOMAIN} is about to end'
+          expression: last(/cPanel account by HTTP/cpanel.certificate.self_signed[{#DOMAIN}])=0 and (last(/cPanel account by HTTP/cpanel.certificate.end[{#DOMAIN}])-now())/86400<{$CPANEL.SSL.CRIT}
+        tags:
+        - tag: scope
+          value: availability
+      master_item:
+        key: cpanel.certificates.get
+      lld_macro_paths:
+      - lld_macro: '{#DOMAIN}'
+        path: $.domain
+    tags:
+    - tag: class
+      value: application
+    - tag: target
+      value: cpanel
+    macros:
+    - macro: '{$CPANEL.BANDWIDTH.CRIT}'
+      value: '90'
+    - macro: '{$CPANEL.BANDWIDTH.WARN}'
+      value: '80'
+    - macro: '{$CPANEL.DISK.CRIT}'
+      value: '90'
+    - macro: '{$CPANEL.DISK.WARN}'
+      value: '80'
+    - macro: '{$CPANEL.DOMAIN.MATCHES}'
+      value: .*
+      description: Domains whose certificate is watched.
+    - macro: '{$CPANEL.DOMAIN.NOT_MATCHES}'
+      value: CHANGE_IF_NEEDED
+      description: Domains to leave out.
+    - macro: '{$CPANEL.FILES.CRIT}'
+      value: '90'
+    - macro: '{$CPANEL.FILES.WARN}'
+      value: '80'
+    - macro: '{$CPANEL.HOST}'
+      description: The name in the address of your cPanel, such as server.example.com.
+    - macro: '{$CPANEL.MAILBOX.CRIT}'
+      value: '90'
+    - macro: '{$CPANEL.MAILBOX.MATCHES}'
+      value: .*
+      description: Mailboxes to watch.
+    - macro: '{$CPANEL.MAILBOX.NOT_MATCHES}'
+      value: CHANGE_IF_NEEDED
+      description: Mailboxes to leave out.
+    - macro: '{$CPANEL.NODATA}'
+      value: 40m
+      description: How long without an answer is a problem.
+    - macro: '{$CPANEL.PORT}'
+      value: '2083'
+    - macro: '{$CPANEL.SSL.CRIT}'
+      value: '3'
+      description: Days before the end.
+    - macro: '{$CPANEL.SSL.WARN}'
+      value: '10'
+      description: Days before the end. cPanel renews earlier than that.
+    - macro: '{$CPANEL.TOKEN}'
+      type: SECRET_TEXT
+      description: An API token, from cPanel under Security, Manage API Tokens.
+    - macro: '{$CPANEL.USER}'
+      description: The cPanel username.
+    valuemaps:
+    - uuid: 02fe0349c7744338aca4a0287ee8380a
+      name: Yes or no
+      mappings:
+      - value: '0'
+        newvalue: 'No'
+      - value: '1'
+        newvalue: 'Yes'

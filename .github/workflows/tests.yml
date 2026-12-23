@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  zabbix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        zabbix: ['7.0', '7.4', '8.0']
+    env:
+      ZABBIX: ${{ matrix.zabbix }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 tests/e2e.py certificate
+      - run: docker compose -f tests/compose.yaml up -d --quiet-pull
+      - run: python3 tests/e2e.py
+      - if: failure()
+        run: docker compose -f tests/compose.yaml logs --tail 80
